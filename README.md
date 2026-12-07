@@ -3,6 +3,8 @@
 Android-app der skruer lyden længere ned end telefonens laveste lydtrin – fx så en lydbog i Biblo ikke er for høj i headsettet om natten. Løser samme problem som Samsungs *Sound Assistant*, men virker på alle Android-telefoner (Android 9+), uden root.
 
 ## Sådan virker den
+Forsiden har tre store knapper: **100 %** (ingen dæmpning), **50 %** og **30 %**. Alt andet ligger under *Flere indstillinger*.
+
 Appen lægger en lydeffekt (`DynamicsProcessing`) med negativ forstærkning på telefonens samlede lyd-output. Lyd fra alle apps (fx Biblo) bliver dermed afspillet ved fx 30 % af normal styrke, og telefonens egne lydknapper skalerer derfra.
 
 - **Al lyd** (anbefalet): dæmper alt output. Virker med alle apps.

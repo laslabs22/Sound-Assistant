@@ -6,30 +6,35 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.checkbox.MaterialCheckBox
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
-    private lateinit var enabledSwitch: MaterialSwitch
+    private lateinit var levelGroup: MaterialButtonToggleGroup
     private lateinit var slider: Slider
     private lateinit var levelText: TextView
-    private lateinit var dbText: TextView
     private lateinit var statusText: TextView
+
+    /** Sættes mens vi selv opdaterer knapper/skyder, så lytterne ikke reagerer. */
+    private var syncing = false
+
+    private val presetButtons = mapOf(R.id.btn100 to 100, R.id.btn50 to 50, R.id.btn30 to 30)
 
     private val handler = Handler(Looper.getMainLooper())
     private val statusUpdater = object : Runnable {
         override fun run() {
-            updateStatus()
+            syncUi()
             handler.postDelayed(this, 1000)
         }
     }
@@ -39,31 +44,31 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         prefs = Prefs(this)
 
-        enabledSwitch = findViewById(R.id.enabledSwitch)
+        levelGroup = findViewById(R.id.levelGroup)
         slider = findViewById(R.id.slider)
         levelText = findViewById(R.id.levelText)
-        dbText = findViewById(R.id.dbText)
         statusText = findViewById(R.id.statusText)
 
-        enabledSwitch.isChecked = prefs.enabled
-        enabledSwitch.setOnCheckedChangeListener { _, checked -> setEnabled(checked) }
-
-        slider.value = prefs.percent.toFloat()
-        slider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) setPercent(value.roundToInt())
+        levelGroup.addOnButtonCheckedListener { _, id, isChecked ->
+            if (syncing) return@addOnButtonCheckedListener
+            if (isChecked) {
+                setLevel(presetButtons.getValue(id))
+            } else {
+                // Et tryk på den allerede valgte knap må ikke fravælge den.
+                handler.post { syncUi() }
+            }
         }
 
-        val presets = findViewById<LinearLayout>(R.id.presets)
-        for (p in listOf(50, 30, 20, 10, 5)) {
-            val b = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle)
-            b.text = "$p %"
-            b.setOnClickListener {
-                slider.value = p.toFloat()
-                setPercent(p)
-            }
-            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.marginEnd = 6
-            presets.addView(b, lp)
+        slider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser && !syncing) setLevel(value.roundToInt())
+        }
+
+        val advanced = findViewById<LinearLayout>(R.id.advanced)
+        val more = findViewById<Button>(R.id.moreButton)
+        more.setOnClickListener {
+            val show = advanced.visibility != View.VISIBLE
+            advanced.visibility = if (show) View.VISIBLE else View.GONE
+            more.text = if (show) "Færre indstillinger ▴" else "Flere indstillinger ▾"
         }
 
         val modeGroup = findViewById<RadioGroup>(R.id.modeGroup)
@@ -71,7 +76,7 @@ class MainActivity : AppCompatActivity() {
         modeGroup.setOnCheckedChangeListener { _, id ->
             prefs.globalMode = id == R.id.modeGlobal
             VolumeService.instance?.apply()
-            updateStatus()
+            syncUi()
         }
 
         val headphones = findViewById<MaterialCheckBox>(R.id.headphonesOnly)
@@ -79,17 +84,16 @@ class MainActivity : AppCompatActivity() {
         headphones.setOnCheckedChangeListener { _, checked ->
             prefs.headphonesOnly = checked
             VolumeService.instance?.apply()
-            updateStatus()
+            syncUi()
         }
 
-        updateLevelText()
+        syncUi()
         // Start tjenesten igen, hvis den var slået til (fx efter genstart af telefonen).
         if (prefs.enabled && VolumeService.instance == null) VolumeService.start(this)
     }
 
     override fun onResume() {
         super.onResume()
-        enabledSwitch.isChecked = prefs.enabled
         handler.post(statusUpdater)
     }
 
@@ -98,26 +102,44 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    private fun setEnabled(enabled: Boolean) {
-        prefs.enabled = enabled
-        if (enabled) {
-            askNotificationPermission()
-            VolumeService.start(this)
+    /** 100 % = dæmpning slået fra; alt under 100 % = dæmpning slået til med det niveau. */
+    private fun setLevel(percent: Int) {
+        if (percent >= 100) {
+            if (prefs.enabled) {
+                prefs.enabled = false
+                VolumeService.stop(this)
+            }
         } else {
-            VolumeService.stop(this)
+            prefs.percent = percent
+            if (!prefs.enabled) {
+                prefs.enabled = true
+                askNotificationPermission()
+                VolumeService.start(this)
+            } else {
+                VolumeService.instance?.apply()
+            }
         }
-        handler.postDelayed({ updateStatus() }, 300)
+        syncUi()
+        handler.postDelayed({ syncUi() }, 300)
     }
 
-    private fun setPercent(p: Int) {
-        prefs.percent = p
-        updateLevelText()
-        VolumeService.instance?.apply()
-    }
+    private val currentLevel: Int get() = if (prefs.enabled) prefs.percent else 100
 
-    private fun updateLevelText() {
-        levelText.text = "${prefs.percent} %"
-        dbText.text = "af normal lydstyrke  (${"%.1f".format(prefs.gainDb)} dB)"
+    private fun syncUi() {
+        syncing = true
+        val level = currentLevel
+        val buttonId = presetButtons.entries.firstOrNull { it.value == level }?.key
+        if (buttonId != null) {
+            if (levelGroup.checkedButtonId != buttonId) levelGroup.check(buttonId)
+        } else {
+            levelGroup.clearChecked()
+        }
+        if (slider.value.roundToInt() != level) slider.value = level.toFloat()
+        syncing = false
+
+        levelText.text = if (level >= 100) "100 % (ingen dæmpning)"
+        else "$level % af normal lydstyrke (${"%.1f".format(Prefs.percentToDb(level))} dB)"
+        updateStatus()
     }
 
     private fun updateStatus() {
@@ -150,7 +172,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         statusText.text = lines.joinToString("\n")
-        enabledSwitch.isChecked = prefs.enabled
     }
 
     private fun askNotificationPermission() {
